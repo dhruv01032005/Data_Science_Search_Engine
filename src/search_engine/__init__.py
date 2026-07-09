@@ -16,8 +16,11 @@ __all__ = [
     "SearchResult",
     "WordEmbeddingSearchEngine",
     "EvaluationResult",
+    "DetailedEvaluationResult",
+    "PerClassMetrics",
     "load_text_classification_dataset",
     "evaluate_engine",
+    "evaluate_engine_per_class",
 ]
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
@@ -28,13 +31,22 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "SearchResult": (".engine", "SearchResult"),
     "WordEmbeddingSearchEngine": (".engine", "WordEmbeddingSearchEngine"),
     "EvaluationResult": (".evaluation", "EvaluationResult"),
+    "DetailedEvaluationResult": (".evaluation", "DetailedEvaluationResult"),
+    "PerClassMetrics": (".evaluation", "PerClassMetrics"),
     "evaluate_engine": (".evaluation", "evaluate_engine"),
+    "evaluate_engine_per_class": (".evaluation", "evaluate_engine_per_class"),
 }
 
 if TYPE_CHECKING:
     from .data import CorpusSplit, LoadedTextDataset, load_text_classification_dataset
     from .engine import SearchEngineConfig, SearchResult, WordEmbeddingSearchEngine
-    from .evaluation import EvaluationResult, evaluate_engine
+    from .evaluation import (
+        DetailedEvaluationResult,
+        EvaluationResult,
+        PerClassMetrics,
+        evaluate_engine,
+        evaluate_engine_per_class,
+    )
 
 
 def __getattr__(name: str) -> Any:

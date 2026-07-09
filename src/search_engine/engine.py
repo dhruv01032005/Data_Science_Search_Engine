@@ -6,8 +6,19 @@ from dataclasses import dataclass
 import numpy as np
 
 from .ann import ANNConfig, ANNVectorIndex
-from .embeddings import BertSentenceEmbedder, Word2VecConfig, Word2VecEmbedder, l2_normalize
+from .embeddings import (
+    BertSentenceEmbedder,
+    FastTextConfig,
+    FastTextEmbedder,
+    TfIdfWord2VecEmbedder,
+    Word2VecConfig,
+    Word2VecEmbedder,
+    l2_normalize,
+)
 from .text_utils import tokenize
+
+
+SUPPORTED_BACKENDS = {"word2vec", "tfidf_word2vec", "fasttext", "bert"}
 
 
 @dataclass
@@ -17,12 +28,23 @@ class SearchEngineConfig:
     ann_n_neighbors: int = 30
     ann_random_state: int = 42
     expansion_per_term: int = 3
+    # Word2Vec / TF-IDF Word2Vec shared settings
     w2v_vector_size: int = 200
     w2v_window: int = 5
     w2v_min_count: int = 2
     w2v_workers: int = 4
     w2v_epochs: int = 8
     w2v_seed: int = 42
+    # FastText settings
+    ft_vector_size: int = 200
+    ft_window: int = 5
+    ft_min_count: int = 2
+    ft_workers: int = 4
+    ft_epochs: int = 8
+    ft_seed: int = 42
+    ft_min_n: int = 3
+    ft_max_n: int = 6
+    # BERT settings
     bert_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
 
 
@@ -50,12 +72,22 @@ class WordEmbeddingSearchEngine:
         self.label_to_doc_ids: dict[int, set[int]] = defaultdict(set)
 
         self.word_embedder: Word2VecEmbedder | None = None
+        self.tfidf_w2v_embedder: TfIdfWord2VecEmbedder | None = None
+        self.fasttext_embedder: FastTextEmbedder | None = None
         self.bert_embedder: BertSentenceEmbedder | None = None
 
         self.doc_index: ANNVectorIndex | None = None
         self.term_index: ANNVectorIndex | None = None
         self.vocab_terms: list[str] = []
         self.doc_descriptions: list[str] = []
+
+    def _clear_embedders(self) -> None:
+        self.word_embedder = None
+        self.tfidf_w2v_embedder = None
+        self.fasttext_embedder = None
+        self.bert_embedder = None
+        self.term_index = None
+        self.vocab_terms = []
 
     def fit(self, texts: list[str], labels: list[int]) -> None:
         if len(texts) != len(labels):
@@ -72,8 +104,12 @@ class WordEmbeddingSearchEngine:
             self.label_to_doc_ids[label].add(doc_id)
 
         backend = self.config.embedding_backend.lower()
-        if backend not in {"word2vec", "bert"}:
-            raise ValueError("embedding_backend must be one of: word2vec, bert")
+        if backend not in SUPPORTED_BACKENDS:
+            raise ValueError(
+                f"embedding_backend must be one of: {', '.join(sorted(SUPPORTED_BACKENDS))}"
+            )
+
+        self._clear_embedders()
 
         if backend == "word2vec":
             self.word_embedder = Word2VecEmbedder(
@@ -89,13 +125,42 @@ class WordEmbeddingSearchEngine:
             self.word_embedder.train(self.train_texts)
             doc_vectors = self.word_embedder.encode(self.train_texts)
             self._build_term_index()
-            self.bert_embedder = None
-        else:
+
+        elif backend == "tfidf_word2vec":
+            self.tfidf_w2v_embedder = TfIdfWord2VecEmbedder(
+                Word2VecConfig(
+                    vector_size=self.config.w2v_vector_size,
+                    window=self.config.w2v_window,
+                    min_count=self.config.w2v_min_count,
+                    workers=self.config.w2v_workers,
+                    epochs=self.config.w2v_epochs,
+                    seed=self.config.w2v_seed,
+                )
+            )
+            self.tfidf_w2v_embedder.train(self.train_texts)
+            doc_vectors = self.tfidf_w2v_embedder.encode(self.train_texts)
+            self._build_term_index_from(self.tfidf_w2v_embedder)
+
+        elif backend == "fasttext":
+            self.fasttext_embedder = FastTextEmbedder(
+                FastTextConfig(
+                    vector_size=self.config.ft_vector_size,
+                    window=self.config.ft_window,
+                    min_count=self.config.ft_min_count,
+                    workers=self.config.ft_workers,
+                    epochs=self.config.ft_epochs,
+                    seed=self.config.ft_seed,
+                    min_n=self.config.ft_min_n,
+                    max_n=self.config.ft_max_n,
+                )
+            )
+            self.fasttext_embedder.train(self.train_texts)
+            doc_vectors = self.fasttext_embedder.encode(self.train_texts)
+            self._build_term_index_from(self.fasttext_embedder)
+
+        else:  # bert
             self.bert_embedder = BertSentenceEmbedder(self.config.bert_model_name)
             doc_vectors = self.bert_embedder.encode(self.train_texts)
-            self.word_embedder = None
-            self.term_index = None
-            self.vocab_terms = []
 
         normalized_doc_vectors = l2_normalize(doc_vectors)
         self.doc_index = ANNVectorIndex(
@@ -114,14 +179,20 @@ class WordEmbeddingSearchEngine:
             self.term_index = None
             self.vocab_terms = []
             return
+        self._build_term_index_from(self.word_embedder)
 
-        self.vocab_terms = self.word_embedder.vocabulary()
+    def _build_term_index_from(self, embedder) -> None:
+        """Build a term-level ANN index from any word-level embedder.
+
+        The embedder must expose ``vocabulary()`` and ``token_vector(token)``.
+        """
+        self.vocab_terms = embedder.vocabulary()
         if not self.vocab_terms:
             self.term_index = None
             return
 
         term_vectors = np.vstack(
-            [self.word_embedder.token_vector(token) for token in self.vocab_terms]
+            [embedder.token_vector(token) for token in self.vocab_terms]
         ).astype(np.float32)
         term_vectors = l2_normalize(term_vectors)
 
@@ -137,11 +208,20 @@ class WordEmbeddingSearchEngine:
         )
         self.term_index.build(term_vectors)
 
-    def supports_query_expansion(self) -> bool:
+    def _active_word_embedder(self):
+        """Return the currently active word-level embedder, or None."""
         return (
-            self.config.embedding_backend.lower() == "word2vec"
+            self.word_embedder
+            or self.tfidf_w2v_embedder
+            or self.fasttext_embedder
+        )
+
+    def supports_query_expansion(self) -> bool:
+        backend = self.config.embedding_backend.lower()
+        return (
+            backend in {"word2vec", "tfidf_word2vec", "fasttext"}
             and self.term_index is not None
-            and self.word_embedder is not None
+            and self._active_word_embedder() is not None
         )
 
     def expand_query_terms(self, query: str) -> list[str]:
@@ -150,7 +230,8 @@ class WordEmbeddingSearchEngine:
         if self.config.expansion_per_term <= 0:
             return []
 
-        assert self.word_embedder is not None
+        embedder = self._active_word_embedder()
+        assert embedder is not None
         assert self.term_index is not None
 
         tokens = tokenize(query)
@@ -158,13 +239,12 @@ class WordEmbeddingSearchEngine:
         expanded_terms: list[str] = []
 
         for token in tokens:
-            if not self.word_embedder.has_token(token):
+            if not embedder.has_token(token):
                 continue
 
-            token_vec = self.word_embedder.token_vector(token)
+            token_vec = embedder.token_vector(token)
             token_vec = l2_normalize(token_vec.reshape(1, -1))[0]
 
-            # Ask for a few extra neighbors because we drop duplicates and the original token.
             neighbor_ids, _ = self.term_index.query(token_vec, self.config.expansion_per_term + 3)
 
             added_for_token = 0
@@ -184,9 +264,12 @@ class WordEmbeddingSearchEngine:
 
     def _query_vector(self, query: str, use_query_expansion: bool) -> np.ndarray:
         backend = self.config.embedding_backend.lower()
-        if backend == "word2vec":
-            if self.word_embedder is None:
-                raise RuntimeError("Word2Vec embedder is not initialized. Call fit() first.")
+
+        # Word-level backends that support expansion
+        if backend in {"word2vec", "tfidf_word2vec", "fasttext"}:
+            embedder = self._active_word_embedder()
+            if embedder is None:
+                raise RuntimeError(f"{backend} embedder is not initialized. Call fit() first.")
 
             if use_query_expansion and self.supports_query_expansion():
                 expanded_terms = self.expand_query_terms(query)
@@ -194,8 +277,9 @@ class WordEmbeddingSearchEngine:
             else:
                 merged_query = query
 
-            query_vector = self.word_embedder.encode_text(merged_query)
-        else:
+            query_vector = embedder.encode_text(merged_query)
+
+        else:  # bert
             if self.bert_embedder is None:
                 raise RuntimeError("BERT embedder is not initialized. Call fit() first.")
             query_vector = self.bert_embedder.encode_text(query)

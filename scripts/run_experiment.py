@@ -51,7 +51,11 @@ if TYPE_CHECKING:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Word embedding based search on AG News.")
     parser.add_argument("--dataset", type=str, default="sh0416/ag_news")
-    parser.add_argument("--embedding", type=str, choices=["word2vec", "bert"], default="word2vec")
+    parser.add_argument(
+        "--embedding", type=str,
+        choices=["word2vec", "tfidf_word2vec", "fasttext", "bert"],
+        default="word2vec",
+    )
     parser.add_argument("--max-train", type=int, default=30000)
     parser.add_argument("--max-test", type=int, default=None)
     parser.add_argument("--eval-queries", type=int, default=1000)
@@ -220,7 +224,10 @@ def main() -> None:
     query_texts = [dataset.test.texts[idx] for idx in query_indices]
     query_labels = [dataset.test.labels[idx] for idx in query_indices]
 
-    if args.embedding == "word2vec":
+    expansion_backends = {"word2vec", "tfidf_word2vec", "fasttext"}
+
+    if args.embedding in expansion_backends:
+        label = args.embedding.upper().replace("_", " ")
         baseline = evaluate_engine(
             engine,
             query_texts=query_texts,
@@ -236,8 +243,8 @@ def main() -> None:
             use_query_expansion=True,
         )
 
-        print_metrics("Word2Vec Retrieval (no query expansion)", baseline)
-        print_metrics("Word2Vec Retrieval (with query expansion)", expanded)
+        print_metrics(f"{label} Retrieval (no query expansion)", baseline)
+        print_metrics(f"{label} Retrieval (with query expansion)", expanded)
 
         print("\nDelta from expansion")
         for k in sorted(expanded.precision_at_k):
@@ -252,14 +259,15 @@ def main() -> None:
         map_delta = expanded.map_score - baseline.map_score
         print(f"  delta MAP={map_delta:+.4f}")
     else:
-        bert_result = evaluate_engine(
+        label = args.embedding.upper().replace("_", " ")
+        result = evaluate_engine(
             engine,
             query_texts=query_texts,
             query_labels=query_labels,
             k_values=args.k,
             use_query_expansion=False,
         )
-        print_metrics("BERT Retrieval", bert_result)
+        print_metrics(f"{label} Retrieval", result)
 
     show_examples(
         engine=engine,
