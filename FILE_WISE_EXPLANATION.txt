@@ -1,13 +1,16 @@
 Word Embedding Search Engine: File-by-File Explanation (Updated Simple Version)
 
 This project builds, evaluates, saves, reloads, and serves a semantic search engine
-for AG News. It supports Word2Vec and BERT embeddings, exact or ANN retrieval, and
-multiple evaluation metrics.
+for AG News. It supports seven embedding backends (Word2Vec, TF-IDF Word2Vec, FastText,
+BERT, MPNet, DistilRoBERTa, Fine-tuned BERT), optional cross-encoder re-ranking,
+exact or ANN retrieval, and multiple evaluation metrics.
 
-Now the project has 3 usage modes:
-1) CLI experiment mode
-2) Train-and-save checkpoint mode
-3) Streamlit app mode for interactive search from saved checkpoints
+The project has 5 usage modes:
+1) CLI experiment mode (single backend)
+2) Comparative benchmark mode (all backends)
+3) Train-and-save checkpoint mode
+4) Streamlit app mode for interactive search from saved checkpoints
+5) Jupyter notebook analysis mode with visualizations
 
 ===============================================================================
 TOP-LEVEL FILES
@@ -40,16 +43,33 @@ TOP-LEVEL FILES
   Streamlit web app entry point.
 - What it does:
   a) Loads highest-epoch saved checkpoint for selected model
-  b) Restores runtime state (indexes, config, and BERT embedder when needed)
-  c) Optionally attaches description text aligned from dataset columns
-  d) Runs interactive search and shows expandable result cards
-  e) Displays model-level metrics and query-level metrics
+  b) Restores runtime state (indexes, config, and sentence-transformer embedder when needed)
+  c) Restores fine-tuned BERT embedder or cross-encoder if the checkpoint used them
+  d) Optionally attaches description text aligned from dataset columns
+  e) Shows backend name and model info in the UI
+  f) Provides cross-encoder re-ranking toggle checkbox
+  g) Runs interactive search and shows expandable result cards
+  h) Displays model-level metrics and query-level metrics
 
-5) results.txt
+5) comparison_analysis.ipynb
 - What it is:
-  Saved console output from runs.
+  Jupyter notebook for comparative analysis and visualizations.
 - What it does:
-  Keeps a reference run log (metrics + sample retrieval outputs).
+  a) Runs all 7 embedding backends with various retrieval modes
+  b) Generates 18 analysis sections including:
+     - Overall results summary table
+     - Query expansion impact comparison
+     - Exact vs ANN comparison
+     - Best config per method (P@k, radar chart)
+     - MAP comparison across all configurations
+     - Per-class metric heatmaps
+     - Sentence-transformer model comparison (BERT, MPNet, DistilRoBERTa, Fine-tuned, +CrossEncoder)
+     - Cross-encoder re-ranking impact analysis
+     - Fine-tuning impact analysis
+     - t-SNE and UMAP document embedding projections colored by class
+     - Word-level t-SNE/UMAP with curated semantic word groups
+     - Silhouette score cluster quality comparison
+     - Speed benchmark and quality vs speed scatter
 
 6) FILE_WISE_EXPLANATION.txt
 - What it is:
@@ -59,58 +79,88 @@ TOP-LEVEL FILES
 
 7) models/
 - What it is:
-  Saved checkpoint directory.
+  Saved checkpoint directory (gitignored).
 - What it does:
   Stores pickled model checkpoints as epoch_XXX.pkl under:
   - models/word2vec/
   - models/bert/
+  - models/mpnet/
+  - models/distilroberta/
+  - models/finetuned_bert/
+
+8) results/
+- What it is:
+  Output directory for reports and charts.
+- What it does:
+  Stores comparison_report.txt and all generated PNG charts from the notebook.
 
 ===============================================================================
 SCRIPTS
 ===============================================================================
 
-8) scripts/run_experiment.py
+9) scripts/run_experiment.py
 - What it is:
   Main CLI experiment runner.
 - What it does:
   a) Parses CLI arguments for dataset, embedding backend, k values, ANN toggles,
-     Word2Vec settings, and BERT model name
-  b) Loads dataset and trains engine in-memory
-  c) Evaluates retrieval on sampled queries
-  d) Prints metrics:
-     - Precision@k
-     - Recall@k
-     - nDCG@k
-     - MAP
+     Word2Vec settings, BERT model name, fine-tuning settings, and cross-encoder toggle
+  b) Supports all 7 backends: word2vec, tfidf_word2vec, fasttext, bert, mpnet,
+     distilroberta, finetuned_bert
+  c) Loads dataset and trains engine in-memory
+  d) Evaluates retrieval on sampled queries
+  e) Prints metrics:
+     - Precision@k, Recall@k, nDCG@k, MAP
      - Queries requested/evaluated/skipped
-  e) In Word2Vec mode, compares with/without query expansion and prints deltas
-  f) Prints sample query outputs
+  f) In word-level backends, compares with/without query expansion and prints deltas
+  g) Prints sample query outputs
 
 - Important behavior:
   Exact search is default for stability. ANN is enabled only with --use-ann.
+  Cross-encoder re-ranking is enabled only with --use-cross-encoder.
+
+- Typical commands:
+  python scripts/run_experiment.py --embedding word2vec --max-train 30000 --eval-queries 1000 --k 5 10 20
+  python scripts/run_experiment.py --embedding mpnet --max-train 30000 --eval-queries 1000 --k 5 10 20
+  python scripts/run_experiment.py --embedding bert --use-cross-encoder --max-train 30000 --eval-queries 1000 --k 5 10 20
+
+10) scripts/run_comparison.py
+- What it is:
+  Comparative benchmark runner across all configurations.
+- What it does:
+  a) Runs all embedding backends × retrieval modes (Exact/ANN × expansion)
+  b) Includes MPNet, DistilRoBERTa, Fine-tuned BERT, and BERT+CrossEncoder experiments
+  c) Benchmarks fit and eval speed for each configuration
+  d) Computes per-class metric breakdowns
+  e) Generates formatted comparison report to results/comparison_report.txt
+  f) Supports --skip-mpnet, --skip-distilroberta, --skip-finetuned-bert,
+     --skip-cross-encoder, --skip-bert, --skip-ann flags
 
 - Typical command:
-  python scripts/run_experiment.py --embedding word2vec --max-train 30000 --eval-queries 1000 --k 5 10 20
+  python scripts/run_comparison.py --max-train 10000 --eval-queries 1000 --k 5 10 20
 
-9) scripts/train_and_save_models.py
+11) scripts/train_and_save_models.py
 - What it is:
   Training + checkpoint creation script.
 - What it does:
   a) Uses editable constants at top of file (not CLI args)
-  b) Trains selected backend
-  c) Evaluates on sampled test queries
-  d) Saves checkpoint payload with engine, config, dataset info, and metrics
-  e) Writes checkpoints to models/<model_name>/epoch_XXX.pkl
+  b) Supports MODEL_NAME options: word2vec, bert, mpnet, distilroberta, finetuned_bert
+  c) Trains selected backend (including fine-tuning for finetuned_bert)
+  d) Evaluates on sampled test queries
+  e) Saves checkpoint payload with engine, config, dataset info, and metrics
+  f) Writes checkpoints to models/<model_name>/epoch_XXX.pkl
+  g) Strips non-serializable objects (embedder handles, index backends, cross-encoder)
+     before pickling and restores them afterward
 
 - Important behavior:
   For Word2Vec it can save multiple epochs listed in MODEL_EPOCHS.
-  For BERT it keeps highest epoch from the given list.
+  For all other backends it keeps highest epoch from the given list.
+  Cross-encoder can be enabled by setting USE_CROSS_ENCODER = True.
 
 - How to use:
   Edit constants in script, then run:
   python scripts/train_and_save_models.py
 
-10) scripts/evaluate_saved_model.py
+12) scripts/evaluate_saved_model.py
 - What it is:
   Saved-checkpoint evaluator.
 - What it does:
@@ -128,14 +178,16 @@ SCRIPTS
 SOURCE PACKAGE: src/search_engine/
 ===============================================================================
 
-11) src/search_engine/__init__.py
+13) src/search_engine/__init__.py
 - What it is:
   Package entry module.
 - What it does:
   Lazy-exports important classes/functions so importing search_engine does not
   eagerly load heavy dependencies.
+  Exports: SearchEngineConfig, WordEmbeddingSearchEngine, FineTunedBertEmbedder,
+           CrossEncoderReranker, EvaluationResult, DetailedEvaluationResult, etc.
 
-12) src/search_engine/data.py
+14) src/search_engine/data.py
 - What it is:
   Dataset loader and schema inference helper.
 - What it does:
@@ -147,27 +199,42 @@ SOURCE PACKAGE: src/search_engine/
      - CorpusSplit
      - LoadedTextDataset
 
-13) src/search_engine/text_utils.py
+15) src/search_engine/text_utils.py
 - What it is:
   Tokenization utility.
 - What it does:
   Lowercases text and extracts alphabetic tokens only.
 
-14) src/search_engine/embeddings.py
+16) src/search_engine/embeddings.py
 - What it is:
-  Embedding backends and vector utilities.
+  All embedding backends, fine-tuning, re-ranking, and vector utilities.
 - What it does:
   a) Word2VecEmbedder:
-     - trains gensim Word2Vec when available
-     - uses deterministic fallback token vectors if import/training fails or is interrupted
-     - encodes text by averaging token vectors
-  b) BertSentenceEmbedder:
-     - loads sentence-transformers model
-     - encodes text into sentence vectors
-  c) l2_normalize:
-     - normalizes vectors for cosine-style similarity search
+     - Trains gensim Word2Vec when available
+     - Uses deterministic fallback token vectors if import/training fails
+     - Encodes text by averaging token vectors
+  b) TfIdfWord2VecEmbedder:
+     - Word2Vec with TF-IDF weighted mean pooling
+  c) FastTextEmbedder:
+     - Gensim FastText with sub-word character n-gram support
+     - Can generate vectors for out-of-vocabulary words
+  d) BertSentenceEmbedder:
+     - Loads any sentence-transformers model (MiniLM, MPNet, DistilRoBERTa)
+     - Encodes text into sentence vectors
+  e) FineTunedBertEmbedder:
+     - Starts from a pre-trained sentence-transformer base
+     - Creates contrastive training pairs from same-label (positive) and
+       different-label (negative) texts
+     - Fine-tunes with CosineSimilarityLoss to adapt embeddings
+     - Uses small batch sizes (32) to fit within 16 GB RAM
+  f) CrossEncoderReranker:
+     - Loads a cross-encoder model (default: ms-marco-MiniLM-L-6-v2)
+     - Jointly scores (query, document) pairs for re-ranking
+     - Returns original indices sorted by cross-encoder relevance score
+  g) l2_normalize:
+     - Normalizes vectors for cosine-style similarity search
 
-15) src/search_engine/ann.py
+17) src/search_engine/ann.py
 - What it is:
   ANN index abstraction.
 - What it does:
@@ -175,18 +242,26 @@ SOURCE PACKAGE: src/search_engine/
   b) Supports exact-search fallback when ANN is disabled/unavailable/fails
   c) Returns nearest ids and distances for query vectors
 
-16) src/search_engine/engine.py
+18) src/search_engine/engine.py
 - What it is:
   Core retrieval engine.
 - What it does:
-  a) Stores train texts/labels and relevance mapping by label
-  b) Builds document vector index
-  c) In Word2Vec mode, builds term index for query expansion
-  d) Searches top-k documents and converts distance to cosine-like score
-  e) Supports search_with_description for app display
-  f) Exposes relevant_doc_ids(label) for evaluation
+  a) SUPPORTED_BACKENDS: word2vec, tfidf_word2vec, fasttext, bert, mpnet,
+     distilroberta, finetuned_bert
+  b) SearchEngineConfig dataclass with settings for all backends, fine-tuning
+     parameters, and cross-encoder configuration
+  c) Stores train texts/labels and relevance mapping by label
+  d) Builds document vector index using the selected backend
+  e) For word-level backends, builds term index for query expansion
+  f) For mpnet/distilroberta, uses BertSentenceEmbedder with the appropriate model
+  g) For finetuned_bert, runs contrastive fine-tuning then encodes documents
+  h) Optionally initializes CrossEncoderReranker if use_cross_encoder is True
+  i) search() method: retrieves candidates, optionally re-ranks with cross-encoder
+     (retrieves 3x candidates then re-ranks to top-k)
+  j) Supports search_with_description for app display
+  k) Exposes relevant_doc_ids(label) for evaluation
 
-17) src/search_engine/evaluation.py
+19) src/search_engine/evaluation.py
 - What it is:
   Retrieval metric module.
 - What it does:
@@ -200,6 +275,8 @@ SOURCE PACKAGE: src/search_engine/
   - queries_requested
   - queries_evaluated
   - queries_skipped
+  Also provides per-class breakdown via evaluate_engine_per_class()
+  and PerClassMetrics/DetailedEvaluationResult dataclasses.
 
 Relevance rule used in evaluation:
 A train document is relevant when its class label matches the query label.
@@ -211,31 +288,51 @@ FULL EXECUTION FLOWS (CURRENT)
 FLOW A: One-command experiment run
 1) Run scripts/run_experiment.py with CLI arguments
 2) Dataset loads from data.py
-3) Engine selects Word2Vec or BERT from embeddings.py
-4) Index backend is exact by default, ANN only if --use-ann
-5) evaluation.py computes metrics and query accounting
-6) Script prints metrics + sample retrieval outputs
+3) Engine selects one of 7 backends from embeddings.py:
+   - word2vec, tfidf_word2vec, fasttext → word-level embedders
+   - bert, mpnet, distilroberta → sentence-transformer embedders
+   - finetuned_bert → contrastive fine-tuning then sentence embedding
+4) If --use-cross-encoder is set, cross-encoder re-ranker is initialized
+5) Index backend is exact by default, ANN only if --use-ann
+6) evaluation.py computes metrics and query accounting
+7) Script prints metrics + sample retrieval outputs
 
-FLOW B: Train and save model checkpoints
+FLOW B: Comparative benchmark
+1) Run scripts/run_comparison.py with CLI arguments
+2) Runs all configured experiments (backends × retrieval modes × expansion × cross-encoder)
+3) Benchmarks speed and computes per-class metrics for each configuration
+4) Writes formatted comparison report to results/comparison_report.txt
+
+FLOW C: Train and save model checkpoints
 1) Set constants in scripts/train_and_save_models.py
+   (MODEL_NAME can be: word2vec, bert, mpnet, distilroberta, finetuned_bert)
 2) Train model and evaluate
 3) Save checkpoint payload to models/<model>/epoch_XXX.pkl
 4) Highest epoch is treated as latest checkpoint
 
-FLOW C: Evaluate saved checkpoint
+FLOW D: Evaluate saved checkpoint
 1) Set constants in scripts/evaluate_saved_model.py
 2) Load highest epoch checkpoint
-3) Restore runtime state (including BERT embedder if required)
+3) Restore runtime state (including embedder + cross-encoder if required)
 4) Print saved metrics + fresh metrics + direct query results
 
-FLOW D: Interactive app
+FLOW E: Interactive app
 1) Run streamlit run app.py
-2) Select model, type query, choose k, toggle expansion if available
-3) App loads checkpoint, attaches descriptions when possible
-4) App shows:
+2) Select model, type query, choose k
+3) Toggle query expansion (word-level backends) or cross-encoder re-ranking
+4) App loads checkpoint, restores appropriate embedder, attaches descriptions
+5) App shows:
+   - Backend name and model info
    - model-level metrics from checkpoint
    - query-level P@k, R@k, nDCG@k, AP@k
    - expandable top-k retrieved results with description text
+
+FLOW F: Notebook analysis
+1) Open comparison_analysis.ipynb and run all cells
+2) Trains all 7 backends on a subsample and evaluates each
+3) Generates 18 analysis sections with charts saved to results/ directory
+4) Includes t-SNE/UMAP projections, cross-encoder impact, fine-tuning impact,
+   word-level semantic group visualizations, silhouette scores, etc.
 
 ===============================================================================
 INTERPRETING OUTPUT QUICKLY
@@ -277,27 +374,54 @@ COMMON CONFUSIONS (UPDATED)
 - evaluate_saved_model.py and app.py load the highest epoch_XXX.pkl automatically.
 
 5) Query expansion availability:
-- Query expansion is only for Word2Vec mode.
-- BERT mode does not use expansion.
+- Query expansion is only for word-level backends: word2vec, tfidf_word2vec, fasttext.
+- Sentence-transformer backends (bert, mpnet, distilroberta, finetuned_bert) do NOT
+  use query expansion.
 
 6) Low recall values at small k:
 - Label-based relevance can produce many relevant docs per class.
 - Top-5 or top-10 may cover only a tiny portion, so recall can look very small.
 
+7) Cross-encoder vs bi-encoder confusion:
+- Bi-encoders (BERT, MPNet, etc.) encode query and document separately for fast retrieval.
+- Cross-encoder encodes (query, document) jointly, giving better scores but is slower.
+- Cross-encoder is used as a SECOND STAGE after bi-encoder retrieval (not standalone).
+- Enable with --use-cross-encoder; the engine retrieves 3x candidates then re-ranks.
+
+8) Fine-tuned BERT vs pre-trained BERT:
+- "bert" backend uses the pre-trained model as-is.
+- "finetuned_bert" backend first runs contrastive learning on the training labels,
+  then uses the adapted model for encoding. This takes extra time.
+
+9) MPNet and DistilRoBERTa produce 768-dim vectors:
+- This doubles memory vs MiniLM (384-dim) for the same number of documents.
+- Still fits comfortably in 16 GB RAM for 50k documents.
+
+10) Notebook requires all models to run:
+- comparison_analysis.ipynb trains all 7 backends from scratch.
+- Use try/except wrappers so individual failures don't block the whole notebook.
+
 ===============================================================================
 SUGGESTED NEXT STEPS FOR REPORT QUALITY
 ===============================================================================
 
-- Compare Exact vs ANN:
-  Run with and without --use-ann and compare quality/runtime.
+- Run comparison_analysis.ipynb end-to-end and include the generated charts.
 
-- Compare Word2Vec vs BERT on the same subset and seed.
+- Compare sentence-transformer models on the same subset:
+  BERT (MiniLM) vs MPNet vs DistilRoBERTa vs Fine-tuned BERT vs BERT+CrossEncoder.
+
+- Include t-SNE/UMAP visualizations to show cluster quality differences.
+
+- Report cross-encoder re-ranking impact:
+  Show the before/after metric improvement from the second-stage re-ranker.
+
+- Report fine-tuning impact:
+  Show per-class MAP improvement from contrastive fine-tuning.
+
+- Include silhouette scores as a quantitative measure of cluster quality.
 
 - Include a richer table in report:
-  Model | Index mode | Expansion | P@5 | P@10 | P@20 | R@5 | R@10 | R@20 | nDCG@10 | MAP
+  Model | Index mode | Expansion | Cross-Enc | P@5 | P@10 | P@20 | MAP | Fit(s) | Eval(s)
 
 - Include query accounting in analysis:
   Report queries requested/evaluated/skipped to explain metric reliability.
-
-- Validate saved-checkpoint workflow:
-  Train, save, reload, and show matching or near-matching evaluation behavior.

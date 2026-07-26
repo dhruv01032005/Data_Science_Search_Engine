@@ -1,50 +1,73 @@
 # Word Embedding Search Engine (AG News)
 
-This repository implements a semantic retrieval pipeline for AG News using word embeddings.
-It supports Word2Vec and BERT backends, exact or ANN retrieval, checkpoint save/load,
-and an interactive Streamlit app.
+This repository implements a semantic retrieval pipeline for AG News using multiple
+embedding backends. It supports seven embedding methods, optional cross-encoder
+re-ranking, exact or ANN retrieval, checkpoint save/load, comparative analysis
+with visualizations, and an interactive Streamlit app.
 
 The project covers the assignment requirements:
 
 1. Build a word-embedding based search engine
-2. Use Word2Vec or BERT embeddings
+2. Use Word2Vec, BERT, and advanced sentence-transformer embeddings
 3. Use ANN retrieval
 4. Evaluate retrieval quality
+5. Compare multiple embedding families with visualizations
 
 ## What Is Implemented
 
-- Word2Vec retrieval backend
-- BERT sentence-embedding retrieval backend
+### Embedding Backends
+- **Word2Vec** — Mean-pooled skip-gram word vectors (Gensim)
+- **TF-IDF Word2Vec** — TF-IDF weighted word vectors
+- **FastText** — Sub-word aware embeddings with character n-grams
+- **BERT** — Pre-trained sentence-transformer (`all-MiniLM-L6-v2`, 384-dim)
+- **MPNet** — Pre-trained sentence-transformer (`all-mpnet-base-v2`, 768-dim)
+- **DistilRoBERTa** — Pre-trained sentence-transformer (`all-distilroberta-v1`, 768-dim)
+- **Fine-tuned BERT** — Contrastive fine-tuned on AG News labels (`all-MiniLM-L6-v2` base)
+
+### Re-ranking
+- **Cross-Encoder Re-ranking** — Second-stage re-ranker (`ms-marco-MiniLM-L-6-v2`) that jointly
+  scores (query, document) pairs after initial bi-encoder retrieval
+
+### Retrieval
 - Exact search (default) and optional ANN with PyNNDescent
-- Word2Vec query expansion using nearest-neighbor terms
-- Retrieval metrics:
-	- Precision@k
-	- Recall@k
-	- nDCG@k
-	- MAP
-- Query accounting in evaluation output:
-	- Queries requested
-	- Queries evaluated
-	- Queries skipped
-- Saved checkpoint workflow:
-	- train and save models by epoch
-	- reload and evaluate saved checkpoint
-- Streamlit app for interactive querying with result descriptions and query-level metrics
+- Word2Vec / TF-IDF / FastText query expansion using nearest-neighbor terms
+
+### Evaluation Metrics
+- Precision@k, Recall@k, nDCG@k, MAP
+- Query accounting: queries requested / evaluated / skipped
+- Per-class metric breakdown
+
+### Visualization & Analysis
+- Comparative analysis notebook with 18 sections
+- t-SNE and UMAP embedding projections colored by class label
+- Word-level t-SNE with curated semantic groups (Sports, Technology, Business, World, Science)
+- Silhouette score cluster quality comparison
+- Sentence-transformer model comparison charts
+- Cross-encoder impact analysis
+- Fine-tuning impact analysis
+
+### Infrastructure
+- Saved checkpoint workflow (train, save by epoch, reload and evaluate)
+- Streamlit app for interactive querying with cross-encoder toggle
+- CLI experiment runner, comparative benchmark runner
 
 ## Repository Layout
 
 - `app.py`: Streamlit app to load saved checkpoints and run interactive search
 - `scripts/run_experiment.py`: End-to-end CLI experiment runner
+- `scripts/run_comparison.py`: Comparative benchmark runner across all backends
 - `scripts/train_and_save_models.py`: Train model(s) and save epoch checkpoints
 - `scripts/evaluate_saved_model.py`: Load highest checkpoint and evaluate/search
-- `models/word2vec/`: Saved Word2Vec checkpoints (`epoch_XXX.pkl`)
-- `models/bert/`: Saved BERT checkpoints (`epoch_XXX.pkl`)
+- `comparison_analysis.ipynb`: Jupyter notebook with 18 analysis sections and visualizations
+- `models/`: Saved checkpoint directories (gitignored):
+  - `models/word2vec/`, `models/bert/`, `models/mpnet/`
+  - `models/distilroberta/`, `models/finetuned_bert/`
 - `src/search_engine/data.py`: Dataset loading and split/column inference
-- `src/search_engine/embeddings.py`: Word2Vec/BERT embedding logic and normalization
+- `src/search_engine/embeddings.py`: All embedding backends + cross-encoder re-ranker
 - `src/search_engine/ann.py`: ANN wrapper with exact-search fallback
-- `src/search_engine/engine.py`: Search engine fit/search/query-expansion logic
+- `src/search_engine/engine.py`: Search engine fit/search/query-expansion/re-ranking logic
 - `src/search_engine/evaluation.py`: Evaluation metrics and query accounting
-- `results.txt`: Example output from a run
+- `results/`: Comparison reports and generated charts
 - `FILE_WISE_EXPLANATION.txt`: Detailed file-wise project explanation
 
 ## Setup
@@ -112,21 +135,58 @@ python scripts/run_experiment.py --embedding word2vec --max-train 30000 --eval-q
 python scripts/run_experiment.py --embedding bert --max-train 30000 --eval-queries 1000 --k 5 10 20
 ```
 
-### C) ANN-enabled run (CLI)
+### C) MPNet experiment (CLI)
+
+```bash
+python scripts/run_experiment.py --embedding mpnet --max-train 30000 --eval-queries 1000 --k 5 10 20
+```
+
+### D) DistilRoBERTa experiment (CLI)
+
+```bash
+python scripts/run_experiment.py --embedding distilroberta --max-train 30000 --eval-queries 1000 --k 5 10 20
+```
+
+### E) Fine-tuned BERT experiment (CLI)
+
+```bash
+python scripts/run_experiment.py --embedding finetuned_bert --max-train 30000 --eval-queries 1000 --k 5 10 20
+```
+
+### F) BERT with Cross-Encoder re-ranking (CLI)
+
+```bash
+python scripts/run_experiment.py --embedding bert --use-cross-encoder --max-train 30000 --eval-queries 1000 --k 5 10 20
+```
+
+### G) ANN-enabled run (CLI)
 
 ```bash
 python scripts/run_experiment.py --embedding word2vec --use-ann --ann-n-neighbors 30 --max-train 10000 --eval-queries 400 --k 5 10 20
 ```
 
-### D) Train and save checkpoints
+### H) Run full comparative benchmark
 
-Edit constants at the top of `scripts/train_and_save_models.py`, then run:
+```bash
+python scripts/run_comparison.py --max-train 10000 --eval-queries 1000 --k 5 10 20
+```
+
+Skip specific models if needed:
+
+```bash
+python scripts/run_comparison.py --skip-mpnet --skip-finetuned-bert --skip-cross-encoder
+```
+
+### I) Train and save checkpoints
+
+Edit `MODEL_NAME` constant at the top of `scripts/train_and_save_models.py`
+(options: `word2vec`, `bert`, `mpnet`, `distilroberta`, `finetuned_bert`), then run:
 
 ```bash
 python scripts/train_and_save_models.py
 ```
 
-### E) Evaluate saved checkpoint
+### J) Evaluate saved checkpoint
 
 Edit constants at the top of `scripts/evaluate_saved_model.py`, then run:
 
@@ -134,7 +194,7 @@ Edit constants at the top of `scripts/evaluate_saved_model.py`, then run:
 python scripts/evaluate_saved_model.py
 ```
 
-### F) Launch Streamlit app
+### K) Launch Streamlit app
 
 ```bash
 streamlit run app.py
@@ -142,6 +202,8 @@ streamlit run app.py
 
 The app loads the highest available checkpoint for the selected model and shows:
 
+- Backend name and model info
+- Cross-encoder re-ranking toggle (when available)
 - Model-level metrics saved in checkpoint
 - Query-level metrics (P@k, R@k, nDCG@k, AP@k)
 - Expandable top-k result cards with descriptions (when available)
@@ -151,7 +213,7 @@ The app loads the highest available checkpoint for the selected model and shows:
 Core options:
 
 - `--dataset` (default: `sh0416/ag_news`)
-- `--embedding` (`word2vec` or `bert`)
+- `--embedding` — one of: `word2vec`, `tfidf_word2vec`, `fasttext`, `bert`, `mpnet`, `distilroberta`, `finetuned_bert`
 - `--max-train` (positive int)
 - `--max-test` (positive int, optional)
 - `--eval-queries` (positive int)
@@ -168,9 +230,10 @@ ANN options:
 Query expansion option:
 
 - `--expansion-per-term` (`>= 0`)
-	- `0` disables expansion in Word2Vec mode
+	- `0` disables expansion
+	- Only applies to word-level backends: `word2vec`, `tfidf_word2vec`, `fasttext`
 
-Word2Vec options:
+Word2Vec / FastText options:
 
 - `--w2v-vector-size`
 - `--w2v-window`
@@ -182,6 +245,17 @@ Word2Vec options:
 BERT option:
 
 - `--bert-model-name` (default: `sentence-transformers/all-MiniLM-L6-v2`)
+
+Fine-tuned BERT options:
+
+- `--finetuned-bert-epochs` (default: 1)
+- `--finetuned-bert-batch-size` (default: 32)
+- `--finetuned-bert-pairs-per-label` (default: 500) — number of contrastive pairs per class
+
+Cross-Encoder options:
+
+- `--use-cross-encoder` (enables second-stage cross-encoder re-ranking)
+- `--cross-encoder-model` (default: `cross-encoder/ms-marco-MiniLM-L-6-v2`)
 
 ## Evaluation Protocol
 
@@ -204,12 +278,15 @@ Query accounting:
 
 If `Queries skipped > 0`, all averages are computed over evaluated queries only.
 
-In Word2Vec mode, `run_experiment.py` prints both:
+For word-level backends (`word2vec`, `tfidf_word2vec`, `fasttext`), `run_experiment.py` prints both:
 
 - without query expansion
 - with query expansion
 
 and reports metric deltas between them.
+
+When `--use-cross-encoder` is enabled, the engine first retrieves 3× candidates via the
+bi-encoder, then re-scores and re-ranks them using the cross-encoder model.
 
 ## Example Command Recipes
 
@@ -231,6 +308,32 @@ python scripts/run_experiment.py --embedding word2vec --max-train 5000 --max-tes
 ```bash
 python scripts/run_experiment.py --embedding word2vec --max-train 10000 --eval-queries 400 --k 5 10 20
 python scripts/run_experiment.py --embedding word2vec --use-ann --ann-n-neighbors 30 --max-train 10000 --eval-queries 400 --k 5 10 20
+```
+
+### Compare all sentence transformers
+
+```bash
+python scripts/run_experiment.py --embedding bert --max-train 10000 --eval-queries 500 --k 5 10 20
+python scripts/run_experiment.py --embedding mpnet --max-train 10000 --eval-queries 500 --k 5 10 20
+python scripts/run_experiment.py --embedding distilroberta --max-train 10000 --eval-queries 500 --k 5 10 20
+```
+
+### Fine-tuned BERT with custom settings
+
+```bash
+python scripts/run_experiment.py --embedding finetuned_bert --max-train 10000 --eval-queries 500 --k 5 10 20 --finetuned-bert-epochs 1 --finetuned-bert-pairs-per-label 500
+```
+
+### BERT with cross-encoder re-ranking
+
+```bash
+python scripts/run_experiment.py --embedding bert --use-cross-encoder --max-train 10000 --eval-queries 500 --k 5 10 20
+```
+
+### Full comparative benchmark (all models)
+
+```bash
+python scripts/run_comparison.py --max-train 10000 --eval-queries 1000 --k 5 10 20
 ```
 
 ### Reproducible Word2Vec run
@@ -275,18 +378,25 @@ Run training first to create checkpoints:
 python scripts/train_and_save_models.py
 ```
 
-### 5) BERT run is slow
+### 5) Sentence-transformer runs are slow
 
-- First run downloads model files
-- CPU-only inference is slower
+- First run downloads model files (~80–420 MB depending on model)
+- CPU-only inference is slower; MPNet is the largest model
 - Use smaller `--max-train`, `--max-test`, and `--eval-queries` for quick checks
+- Fine-tuned BERT also includes training time for contrastive learning
 
-### 6) Metrics become 0.0 on tiny subsets
+### 6) Cross-encoder re-ranking is slow
+
+- Cross-encoders score each (query, document) pair individually
+- The engine retrieves 3× candidates before re-ranking, so higher k values increase cost
+- This is expected — cross-encoders trade speed for accuracy
+
+### 7) Metrics become 0.0 on tiny subsets
 
 Check query accounting. If all sampled queries are skipped, your train subset may not include
 relevant labels for sampled test queries.
 
-### 7) Descriptions not visible in app
+### 8) Descriptions not visible in app
 
 The app can show fallback text when dataset description alignment is unavailable.
 This does not block search results or metrics.
@@ -303,8 +413,26 @@ This does not block search results or metrics.
 1. Relevance is label-based, not human-judged semantic relevance.
 2. Query expansion can improve or hurt quality depending on subset/hyperparameters.
 3. If ANN backend import/build/query fails, code falls back to exact search with warning.
+4. Fine-tuning quality depends on the number of contrastive pairs per label and epochs.
+5. Cross-encoder re-ranking adds latency proportional to the number of candidates re-ranked.
+6. Only one model is loaded at a time; designed for 16 GB RAM systems.
+
+## RAM Requirements
+
+All models fit comfortably on a 16 GB RAM system (only one model loaded at a time):
+
+| Component | Approximate Peak RAM |
+|-----------|---------------------|
+| Word2Vec / FastText training (30k docs) | ~500 MB |
+| BERT (MiniLM) encoding 50k docs | ~800 MB |
+| MPNet encoding 50k docs | ~1.5 GB |
+| DistilRoBERTa encoding 50k docs | ~1.2 GB |
+| Fine-tuning (batch_size=32) | ~2–3 GB |
+| Cross-encoder re-ranking (top-30) | ~200 MB |
 
 ## Useful Artifacts
 
-- `results.txt`: Sample run logs and retrieval outputs
+- `results/comparison_report.txt`: Full comparative benchmark results
+- `results/*.png`: Generated visualization charts (t-SNE, UMAP, radar, heatmaps, etc.)
+- `comparison_analysis.ipynb`: Notebook with all analyses and plots
 - `FILE_WISE_EXPLANATION.txt`: Simple file-by-file explanation of the full project

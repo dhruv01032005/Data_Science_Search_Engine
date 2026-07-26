@@ -21,6 +21,8 @@ __all__ = [
     "load_text_classification_dataset",
     "evaluate_engine",
     "evaluate_engine_per_class",
+    "FineTunedBertEmbedder",
+    "CrossEncoderReranker",
 ]
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
@@ -35,6 +37,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "PerClassMetrics": (".evaluation", "PerClassMetrics"),
     "evaluate_engine": (".evaluation", "evaluate_engine"),
     "evaluate_engine_per_class": (".evaluation", "evaluate_engine_per_class"),
+    "FineTunedBertEmbedder": (".embeddings", "FineTunedBertEmbedder"),
+    "CrossEncoderReranker": (".embeddings", "CrossEncoderReranker"),
 }
 
 if TYPE_CHECKING:

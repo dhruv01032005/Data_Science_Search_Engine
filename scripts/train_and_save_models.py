@@ -50,7 +50,7 @@ from search_engine.evaluation import EvaluationResult, evaluate_engine
 
 # Editable constants
 DATASET_NAME = "sh0416/ag_news"
-MODEL_NAME = "bert"  # "word2vec" or "bert"
+MODEL_NAME = "bert"  # "word2vec", "bert", "mpnet", "distilroberta", "finetuned_bert"
 MAX_TRAIN = 50000
 EVAL_QUERIES = 1000
 
@@ -72,6 +72,16 @@ W2V_MIN_COUNT = 2
 W2V_WORKERS = 4
 BERT_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
+# Fine-tuned BERT settings
+FINETUNED_BERT_BASE_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+FINETUNED_BERT_EPOCHS = 1
+FINETUNED_BERT_BATCH_SIZE = 32
+FINETUNED_BERT_PAIRS_PER_LABEL = 500
+
+# Cross-encoder settings
+USE_CROSS_ENCODER = False
+CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
 
 def _sample_query_indices(total: int, n: int, seed: int) -> list[int]:
     n = min(total, n)
@@ -85,15 +95,16 @@ def _training_epochs() -> list[int]:
     if not epochs:
         raise ValueError("MODEL_EPOCHS must contain at least one positive integer.")
 
-    if MODEL_NAME.lower() != "word2vec":
+    if MODEL_NAME.lower() not in {"word2vec"}:
         return [max(epochs)]
     return epochs
 
 
 def _build_config(epoch: int) -> SearchEngineConfig:
     backend = MODEL_NAME.lower()
-    if backend not in {"word2vec", "bert"}:
-        raise ValueError("MODEL_NAME must be either 'word2vec' or 'bert'.")
+    valid_backends = {"word2vec", "bert", "mpnet", "distilroberta", "finetuned_bert"}
+    if backend not in valid_backends:
+        raise ValueError(f"MODEL_NAME must be one of: {', '.join(sorted(valid_backends))}")
 
     return SearchEngineConfig(
         embedding_backend=backend,
@@ -108,6 +119,12 @@ def _build_config(epoch: int) -> SearchEngineConfig:
         w2v_epochs=epoch,
         w2v_seed=SEED,
         bert_model_name=BERT_MODEL_NAME,
+        finetuned_bert_base_model=FINETUNED_BERT_BASE_MODEL,
+        finetuned_bert_epochs=FINETUNED_BERT_EPOCHS,
+        finetuned_bert_batch_size=FINETUNED_BERT_BATCH_SIZE,
+        finetuned_bert_pairs_per_label=FINETUNED_BERT_PAIRS_PER_LABEL,
+        use_cross_encoder=USE_CROSS_ENCODER,
+        cross_encoder_model=CROSS_ENCODER_MODEL,
     )
 
 
@@ -134,7 +151,12 @@ def _save_checkpoint(
 
     checkpoint_path = model_dir / f"epoch_{epoch:03d}.pkl"
 
+    sentence_backends = {"bert", "mpnet", "distilroberta"}
+    backend = engine.config.embedding_backend.lower()
+
     bert_embedder_backup = engine.bert_embedder
+    finetuned_bert_backup = engine.finetuned_bert_embedder
+    cross_encoder_backup = engine.cross_encoder
     doc_index_backend_backup = engine.doc_index._index if engine.doc_index is not None else None
     term_index_backend_backup = engine.term_index._index if engine.term_index is not None else None
 
@@ -152,9 +174,11 @@ def _save_checkpoint(
     }
 
     try:
-        # Strip runtime-only index/model handles to make checkpoint loading more robust.
-        if engine.config.embedding_backend.lower() == "bert":
+        if backend in sentence_backends:
             engine.bert_embedder = None
+        if backend == "finetuned_bert":
+            engine.finetuned_bert_embedder = None
+        engine.cross_encoder = None
         if engine.doc_index is not None:
             engine.doc_index._index = None
         if engine.term_index is not None:
@@ -163,8 +187,11 @@ def _save_checkpoint(
         with checkpoint_path.open("wb") as file:
             pickle.dump(payload, file, protocol=pickle.HIGHEST_PROTOCOL)
     finally:
-        if engine.config.embedding_backend.lower() == "bert":
+        if backend in sentence_backends:
             engine.bert_embedder = bert_embedder_backup
+        if backend == "finetuned_bert":
+            engine.finetuned_bert_embedder = finetuned_bert_backup
+        engine.cross_encoder = cross_encoder_backup
         if engine.doc_index is not None:
             engine.doc_index._index = doc_index_backend_backup
         if engine.term_index is not None:
@@ -212,7 +239,7 @@ def main() -> None:
         engine = WordEmbeddingSearchEngine(config)
         engine.fit(dataset.train.texts, dataset.train.labels)
 
-        use_query_expansion = MODEL_NAME.lower() == "word2vec"
+        use_query_expansion = MODEL_NAME.lower() in {"word2vec", "tfidf_word2vec", "fasttext"}
         result = evaluate_engine(
             engine,
             query_texts=query_texts,

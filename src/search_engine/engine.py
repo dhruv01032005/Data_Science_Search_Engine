@@ -8,8 +8,10 @@ import numpy as np
 from .ann import ANNConfig, ANNVectorIndex
 from .embeddings import (
     BertSentenceEmbedder,
+    CrossEncoderReranker,
     FastTextConfig,
     FastTextEmbedder,
+    FineTunedBertEmbedder,
     TfIdfWord2VecEmbedder,
     Word2VecConfig,
     Word2VecEmbedder,
@@ -18,7 +20,10 @@ from .embeddings import (
 from .text_utils import tokenize
 
 
-SUPPORTED_BACKENDS = {"word2vec", "tfidf_word2vec", "fasttext", "bert"}
+SUPPORTED_BACKENDS = {
+    "word2vec", "tfidf_word2vec", "fasttext", "bert",
+    "mpnet", "distilroberta", "finetuned_bert",
+}
 
 
 @dataclass
@@ -46,6 +51,17 @@ class SearchEngineConfig:
     ft_max_n: int = 6
     # BERT settings
     bert_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
+    # Fine-tuned BERT settings
+    finetuned_bert_base_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    finetuned_bert_epochs: int = 1
+    finetuned_bert_batch_size: int = 32
+    finetuned_bert_pairs_per_label: int = 500
+    finetuned_bert_lr: float = 2e-5
+    finetuned_bert_warmup_ratio: float = 0.1
+    # Cross-encoder re-ranking
+    use_cross_encoder: bool = False
+    cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    cross_encoder_top_k: int | None = None
 
 
 @dataclass
@@ -75,6 +91,8 @@ class WordEmbeddingSearchEngine:
         self.tfidf_w2v_embedder: TfIdfWord2VecEmbedder | None = None
         self.fasttext_embedder: FastTextEmbedder | None = None
         self.bert_embedder: BertSentenceEmbedder | None = None
+        self.finetuned_bert_embedder: FineTunedBertEmbedder | None = None
+        self.cross_encoder: CrossEncoderReranker | None = None
 
         self.doc_index: ANNVectorIndex | None = None
         self.term_index: ANNVectorIndex | None = None
@@ -86,6 +104,8 @@ class WordEmbeddingSearchEngine:
         self.tfidf_w2v_embedder = None
         self.fasttext_embedder = None
         self.bert_embedder = None
+        self.finetuned_bert_embedder = None
+        self.cross_encoder = None
         self.term_index = None
         self.vocab_terms = []
 
@@ -158,9 +178,33 @@ class WordEmbeddingSearchEngine:
             doc_vectors = self.fasttext_embedder.encode(self.train_texts)
             self._build_term_index_from(self.fasttext_embedder)
 
+        elif backend == "mpnet":
+            self.bert_embedder = BertSentenceEmbedder("sentence-transformers/all-mpnet-base-v2")
+            doc_vectors = self.bert_embedder.encode(self.train_texts)
+
+        elif backend == "distilroberta":
+            self.bert_embedder = BertSentenceEmbedder("sentence-transformers/all-distilroberta-v1")
+            doc_vectors = self.bert_embedder.encode(self.train_texts)
+
+        elif backend == "finetuned_bert":
+            self.finetuned_bert_embedder = FineTunedBertEmbedder(
+                base_model_name=self.config.finetuned_bert_base_model,
+                finetune_epochs=self.config.finetuned_bert_epochs,
+                finetune_batch_size=self.config.finetuned_bert_batch_size,
+                finetune_pairs_per_label=self.config.finetuned_bert_pairs_per_label,
+                finetune_lr=self.config.finetuned_bert_lr,
+                finetune_warmup_ratio=self.config.finetuned_bert_warmup_ratio,
+                seed=self.config.w2v_seed,
+            )
+            self.finetuned_bert_embedder.finetune(self.train_texts, self.train_labels)
+            doc_vectors = self.finetuned_bert_embedder.encode(self.train_texts)
+
         else:  # bert
             self.bert_embedder = BertSentenceEmbedder(self.config.bert_model_name)
             doc_vectors = self.bert_embedder.encode(self.train_texts)
+
+        if self.config.use_cross_encoder:
+            self.cross_encoder = CrossEncoderReranker(self.config.cross_encoder_model)
 
         normalized_doc_vectors = l2_normalize(doc_vectors)
         self.doc_index = ANNVectorIndex(
@@ -262,10 +306,13 @@ class WordEmbeddingSearchEngine:
 
         return expanded_terms
 
+    def _active_sentence_embedder(self):
+        """Return the currently active sentence-level embedder (BERT variants), or None."""
+        return self.bert_embedder or self.finetuned_bert_embedder
+
     def _query_vector(self, query: str, use_query_expansion: bool) -> np.ndarray:
         backend = self.config.embedding_backend.lower()
 
-        # Word-level backends that support expansion
         if backend in {"word2vec", "tfidf_word2vec", "fasttext"}:
             embedder = self._active_word_embedder()
             if embedder is None:
@@ -279,9 +326,14 @@ class WordEmbeddingSearchEngine:
 
             query_vector = embedder.encode_text(merged_query)
 
-        else:  # bert
+        elif backend == "finetuned_bert":
+            if self.finetuned_bert_embedder is None:
+                raise RuntimeError("Fine-tuned BERT embedder is not initialized. Call fit() first.")
+            query_vector = self.finetuned_bert_embedder.encode_text(query)
+
+        else:  # bert, mpnet, distilroberta
             if self.bert_embedder is None:
-                raise RuntimeError("BERT embedder is not initialized. Call fit() first.")
+                raise RuntimeError("Sentence embedder is not initialized. Call fit() first.")
             query_vector = self.bert_embedder.encode_text(query)
 
         return l2_normalize(query_vector.reshape(1, -1))[0]
@@ -291,15 +343,19 @@ class WordEmbeddingSearchEngine:
         query: str,
         k: int = 10,
         use_query_expansion: bool = True,
+        use_cross_encoder: bool | None = None,
     ) -> list[SearchResult]:
         if self.doc_index is None:
             raise RuntimeError("Document index not built. Call fit() first.")
         if k <= 0:
             return []
 
+        do_rerank = use_cross_encoder if use_cross_encoder is not None else (self.cross_encoder is not None)
+        retrieval_k = min(k * 3, len(self.train_texts)) if do_rerank else k
+        retrieval_k = min(retrieval_k, len(self.train_texts))
+
         query_vector = self._query_vector(query, use_query_expansion=use_query_expansion)
-        k = min(k, len(self.train_texts))
-        doc_ids, distances = self.doc_index.query(query_vector, k=k)
+        doc_ids, distances = self.doc_index.query(query_vector, k=retrieval_k)
 
         results: list[SearchResult] = []
         for doc_id, distance in zip(doc_ids, distances):
@@ -313,6 +369,21 @@ class WordEmbeddingSearchEngine:
                     text=self.train_texts[doc_id],
                 )
             )
+
+        if do_rerank and self.cross_encoder is not None and results:
+            candidate_texts = [r.text for r in results]
+            reranked = self.cross_encoder.rerank(query, candidate_texts, top_k=k)
+            results = [
+                SearchResult(
+                    doc_id=results[orig_idx].doc_id,
+                    label=results[orig_idx].label,
+                    score=score,
+                    text=results[orig_idx].text,
+                )
+                for orig_idx, score in reranked
+            ]
+        else:
+            results = results[:k]
 
         return results
 
@@ -337,11 +408,13 @@ class WordEmbeddingSearchEngine:
         query: str,
         k: int = 10,
         use_query_expansion: bool = True,
+        use_cross_encoder: bool | None = None,
     ) -> list[SearchResultWithDescription]:
         ranked_results = self.search(
             query=query,
             k=k,
             use_query_expansion=use_query_expansion,
+            use_cross_encoder=use_cross_encoder,
         )
 
         detailed_results: list[SearchResultWithDescription] = []

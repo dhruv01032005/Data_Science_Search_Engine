@@ -387,6 +387,7 @@ class BertSentenceEmbedder:
                 "Install it with: pip install sentence-transformers"
             ) from exc
 
+        self.model_name = model_name
         self.model = SentenceTransformer(model_name)
         if hasattr(self.model, "get_embedding_dimension"):
             self.vector_size = int(self.model.get_embedding_dimension())
@@ -405,3 +406,176 @@ class BertSentenceEmbedder:
 
     def encode_text(self, text: str) -> np.ndarray:
         return self.encode([text], batch_size=1)[0]
+
+
+# ---------------------------------------------------------------------------
+# Fine-Tuned BERT Sentence Embedder
+# ---------------------------------------------------------------------------
+
+class FineTunedBertEmbedder:
+    """Fine-tunes a sentence-transformer on labeled data using contrastive learning.
+
+    Uses same-label pairs as positives and different-label pairs as negatives
+    to adapt the embedding space to the task's notion of relevance.
+    Designed to work within 16 GB RAM using small batches.
+    """
+
+    def __init__(
+        self,
+        base_model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
+        finetune_epochs: int = 1,
+        finetune_batch_size: int = 32,
+        finetune_pairs_per_label: int = 500,
+        finetune_lr: float = 2e-5,
+        finetune_warmup_ratio: float = 0.1,
+        seed: int = 42,
+    ) -> None:
+        try:
+            from sentence_transformers import SentenceTransformer
+        except ImportError as exc:
+            raise ImportError(
+                "sentence-transformers is required for finetuned_bert. "
+                "Install it with: pip install sentence-transformers"
+            ) from exc
+
+        self.base_model_name = base_model_name
+        self.finetune_epochs = finetune_epochs
+        self.finetune_batch_size = finetune_batch_size
+        self.finetune_pairs_per_label = finetune_pairs_per_label
+        self.finetune_lr = finetune_lr
+        self.finetune_warmup_ratio = finetune_warmup_ratio
+        self.seed = seed
+        self.model = SentenceTransformer(base_model_name)
+
+        if hasattr(self.model, "get_embedding_dimension"):
+            self.vector_size = int(self.model.get_embedding_dimension())
+        else:
+            self.vector_size = int(self.model.get_sentence_embedding_dimension())
+
+        self._is_finetuned = False
+
+    def finetune(self, texts: Sequence[str], labels: Sequence[int]) -> None:
+        """Fine-tune the model on labeled data using contrastive pairs."""
+        import random as _random
+        from collections import defaultdict as _defaultdict
+
+        from sentence_transformers import InputExample, losses
+        from torch.utils.data import DataLoader
+
+        _random.seed(self.seed)
+
+        label_to_texts: dict[int, list[str]] = _defaultdict(list)
+        for text, label in zip(texts, labels):
+            label_to_texts[label].append(text)
+
+        train_examples: list[InputExample] = []
+        unique_labels = sorted(label_to_texts.keys())
+
+        for label in unique_labels:
+            group = label_to_texts[label]
+            if len(group) < 2:
+                continue
+
+            for _ in range(min(self.finetune_pairs_per_label, len(group) * (len(group) - 1) // 2)):
+                a, b = _random.sample(group, 2)
+                train_examples.append(InputExample(texts=[a, b], label=1.0))
+
+            for other_label in unique_labels:
+                if other_label == label:
+                    continue
+                other_group = label_to_texts[other_label]
+                n_neg = min(self.finetune_pairs_per_label // max(len(unique_labels) - 1, 1), len(group) * len(other_group))
+                for _ in range(n_neg):
+                    a = _random.choice(group)
+                    b = _random.choice(other_group)
+                    train_examples.append(InputExample(texts=[a, b], label=0.0))
+
+        _random.shuffle(train_examples)
+
+        dataloader = DataLoader(
+            train_examples,
+            shuffle=True,
+            batch_size=self.finetune_batch_size,
+        )
+        loss = losses.CosineSimilarityLoss(self.model)
+
+        warmup_steps = int(len(dataloader) * self.finetune_epochs * self.finetune_warmup_ratio)
+        self.model.fit(
+            train_objectives=[(dataloader, loss)],
+            epochs=self.finetune_epochs,
+            warmup_steps=warmup_steps,
+            optimizer_params={"lr": self.finetune_lr},
+            show_progress_bar=True,
+        )
+        self._is_finetuned = True
+
+    def encode(self, texts: Sequence[str], batch_size: int = 64) -> np.ndarray:
+        vectors = self.model.encode(
+            list(texts),
+            batch_size=batch_size,
+            show_progress_bar=True,
+            convert_to_numpy=True,
+            normalize_embeddings=False,
+        )
+        return vectors.astype(np.float32)
+
+    def encode_text(self, text: str) -> np.ndarray:
+        return self.encode([text], batch_size=1)[0]
+
+    @property
+    def is_finetuned(self) -> bool:
+        return self._is_finetuned
+
+
+# ---------------------------------------------------------------------------
+# Cross-Encoder Re-ranker
+# ---------------------------------------------------------------------------
+
+class CrossEncoderReranker:
+    """Re-ranks candidate documents using a cross-encoder model.
+
+    Cross-encoders jointly encode (query, document) pairs and produce
+    a relevance score, giving much better accuracy than bi-encoder cosine
+    similarity at the cost of being O(k) per query instead of O(1).
+    Used as a second stage after initial bi-encoder retrieval.
+    """
+
+    def __init__(
+        self,
+        model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
+    ) -> None:
+        try:
+            from sentence_transformers import CrossEncoder
+        except ImportError as exc:
+            raise ImportError(
+                "sentence-transformers is required for cross-encoder re-ranking. "
+                "Install it with: pip install sentence-transformers"
+            ) from exc
+
+        self.model_name = model_name
+        self.model = CrossEncoder(model_name)
+
+    def rerank(
+        self,
+        query: str,
+        texts: Sequence[str],
+        top_k: int | None = None,
+    ) -> list[tuple[int, float]]:
+        """Re-rank texts by cross-encoder relevance score.
+
+        Returns a list of (original_index, score) sorted descending by score.
+        If top_k is given, only the top_k results are returned.
+        """
+        if not texts:
+            return []
+
+        pairs = [[query, text] for text in texts]
+        scores = self.model.predict(pairs, show_progress_bar=False)
+
+        indexed_scores = list(enumerate(float(s) for s in scores))
+        indexed_scores.sort(key=lambda x: x[1], reverse=True)
+
+        if top_k is not None:
+            indexed_scores = indexed_scores[:top_k]
+
+        return indexed_scores

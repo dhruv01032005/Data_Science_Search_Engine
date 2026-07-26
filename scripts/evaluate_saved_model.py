@@ -49,7 +49,7 @@ from search_engine.evaluation import evaluate_engine
 
 
 # Editable constants
-MODEL_NAME = "word2vec"  # folder name under models/, e.g. "word2vec" or "bert"
+MODEL_NAME = "word2vec"  # folder name under models/, e.g. "word2vec", "bert", "mpnet", "distilroberta", "finetuned_bert"
 DATASET_NAME = "sh0416/ag_news"
 QUERY_TEXT = "Oil prices are rising"
 K_VALUES = [20]
@@ -106,13 +106,35 @@ def _rebuild_indexes(engine) -> None:
 def _restore_runtime_state(engine, checkpoint_payload: dict[str, object]) -> None:
     config_dict = checkpoint_payload.get("config")
     if isinstance(config_dict, dict):
-        config = SearchEngineConfig(**config_dict)
+        known_fields = {f.name for f in SearchEngineConfig.__dataclass_fields__.values()}
+        filtered = {k: v for k, v in config_dict.items() if k in known_fields}
+        config = SearchEngineConfig(**filtered)
         engine.config = config
 
-        if config.embedding_backend.lower() == "bert":
+        backend = config.embedding_backend.lower()
+        sentence_backends = {"bert", "mpnet", "distilroberta"}
+
+        if backend in sentence_backends:
             from search_engine.embeddings import BertSentenceEmbedder
 
-            engine.bert_embedder = BertSentenceEmbedder(config.bert_model_name)
+            model_map = {
+                "bert": config.bert_model_name,
+                "mpnet": "sentence-transformers/all-mpnet-base-v2",
+                "distilroberta": "sentence-transformers/all-distilroberta-v1",
+            }
+            engine.bert_embedder = BertSentenceEmbedder(model_map[backend])
+
+        elif backend == "finetuned_bert":
+            from search_engine.embeddings import FineTunedBertEmbedder
+
+            engine.finetuned_bert_embedder = FineTunedBertEmbedder(
+                base_model_name=config.finetuned_bert_base_model,
+            )
+
+        if config.use_cross_encoder:
+            from search_engine.embeddings import CrossEncoderReranker
+
+            engine.cross_encoder = CrossEncoderReranker(config.cross_encoder_model)
 
     _rebuild_indexes(engine)
 

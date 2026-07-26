@@ -75,9 +75,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--skip-bert", action="store_true", help="Skip BERT experiments.")
     p.add_argument("--skip-ann", action="store_true", help="Skip ANN experiments.")
+    p.add_argument("--skip-mpnet", action="store_true", help="Skip MPNet experiments.")
+    p.add_argument("--skip-distilroberta", action="store_true", help="Skip DistilRoBERTa experiments.")
+    p.add_argument("--skip-finetuned-bert", action="store_true", help="Skip fine-tuned BERT experiments.")
+    p.add_argument("--skip-cross-encoder", action="store_true", help="Skip cross-encoder re-ranking experiments.")
     p.add_argument("--ann-n-neighbors", type=int, default=30)
     p.add_argument("--w2v-vector-size", type=int, default=200)
     p.add_argument("--w2v-epochs", type=int, default=50)
+    p.add_argument("--finetuned-bert-pairs-per-label", type=int, default=500)
     p.add_argument("--output", type=str, default=None,
                    help="Output file path (default: results/comparison_report.txt)")
     return p.parse_args()
@@ -95,38 +100,72 @@ class ExperimentConfig:
     use_expansion: bool
 
 
+@dataclass
+class ExperimentExtra:
+    """Optional extra settings for advanced experiment configs."""
+    use_cross_encoder: bool = False
+    finetuned_bert_pairs_per_label: int = 500
+
+
 def build_experiment_configs(
     skip_bert: bool,
     skip_ann: bool,
-) -> list[ExperimentConfig]:
-    configs = [
-        ExperimentConfig("W2V-Exact", "word2vec", False, False),
-        ExperimentConfig("W2V-Exact-Expand", "word2vec", False, True),
+    skip_mpnet: bool = False,
+    skip_distilroberta: bool = False,
+    skip_finetuned_bert: bool = False,
+    skip_cross_encoder: bool = False,
+) -> list[tuple[ExperimentConfig, ExperimentExtra]]:
+    configs: list[tuple[ExperimentConfig, ExperimentExtra]] = []
+    default_extra = ExperimentExtra()
+
+    configs += [
+        (ExperimentConfig("W2V-Exact", "word2vec", False, False), default_extra),
+        (ExperimentConfig("W2V-Exact-Expand", "word2vec", False, True), default_extra),
     ]
     if not skip_ann:
         configs += [
-            ExperimentConfig("W2V-ANN", "word2vec", True, False),
-            ExperimentConfig("W2V-ANN-Expand", "word2vec", True, True),
+            (ExperimentConfig("W2V-ANN", "word2vec", True, False), default_extra),
+            (ExperimentConfig("W2V-ANN-Expand", "word2vec", True, True), default_extra),
         ]
 
     configs += [
-        ExperimentConfig("TFIDF-W2V-Exact", "tfidf_word2vec", False, False),
-        ExperimentConfig("TFIDF-W2V-Expand", "tfidf_word2vec", False, True),
-        ExperimentConfig("FastText-Exact", "fasttext", False, False),
-        ExperimentConfig("FastText-Expand", "fasttext", False, True),
+        (ExperimentConfig("TFIDF-W2V-Exact", "tfidf_word2vec", False, False), default_extra),
+        (ExperimentConfig("TFIDF-W2V-Expand", "tfidf_word2vec", False, True), default_extra),
+        (ExperimentConfig("FastText-Exact", "fasttext", False, False), default_extra),
+        (ExperimentConfig("FastText-Expand", "fasttext", False, True), default_extra),
     ]
     if not skip_ann:
         configs += [
-            ExperimentConfig("TFIDF-W2V-ANN", "tfidf_word2vec", True, False),
-            ExperimentConfig("TFIDF-W2V-ANN-Expand", "tfidf_word2vec", True, True),
-            ExperimentConfig("FastText-ANN", "fasttext", True, False),
-            ExperimentConfig("FastText-ANN-Expand", "fasttext", True, True),
+            (ExperimentConfig("TFIDF-W2V-ANN", "tfidf_word2vec", True, False), default_extra),
+            (ExperimentConfig("TFIDF-W2V-ANN-Expand", "tfidf_word2vec", True, True), default_extra),
+            (ExperimentConfig("FastText-ANN", "fasttext", True, False), default_extra),
+            (ExperimentConfig("FastText-ANN-Expand", "fasttext", True, True), default_extra),
         ]
 
     if not skip_bert:
-        configs.append(ExperimentConfig("BERT-Exact", "bert", False, False))
+        configs.append((ExperimentConfig("BERT-Exact", "bert", False, False), default_extra))
         if not skip_ann:
-            configs.append(ExperimentConfig("BERT-ANN", "bert", True, False))
+            configs.append((ExperimentConfig("BERT-ANN", "bert", True, False), default_extra))
+
+    if not skip_mpnet:
+        configs.append((ExperimentConfig("MPNet-Exact", "mpnet", False, False), default_extra))
+        if not skip_ann:
+            configs.append((ExperimentConfig("MPNet-ANN", "mpnet", True, False), default_extra))
+
+    if not skip_distilroberta:
+        configs.append((ExperimentConfig("DistilRoBERTa-Exact", "distilroberta", False, False), default_extra))
+        if not skip_ann:
+            configs.append((ExperimentConfig("DistilRoBERTa-ANN", "distilroberta", True, False), default_extra))
+
+    if not skip_finetuned_bert:
+        configs.append((ExperimentConfig("FinetunedBERT-Exact", "finetuned_bert", False, False), default_extra))
+
+    if not skip_cross_encoder and not skip_bert:
+        configs.append((
+            ExperimentConfig("BERT+CrossEncoder", "bert", False, False),
+            ExperimentExtra(use_cross_encoder=True),
+        ))
+
     return configs
 
 
@@ -136,6 +175,7 @@ def build_experiment_configs(
 
 def run_single_experiment(
     exp: ExperimentConfig,
+    extra: ExperimentExtra,
     train_texts: list[str],
     train_labels: list[int],
     query_texts: list[str],
@@ -158,6 +198,8 @@ def run_single_experiment(
         w2v_epochs=w2v_epochs,
         w2v_seed=seed,
         w2v_min_count=2,
+        use_cross_encoder=extra.use_cross_encoder,
+        finetuned_bert_pairs_per_label=extra.finetuned_bert_pairs_per_label,
     )
 
     print(f"  Training {exp.name}...", end=" ", flush=True)
@@ -341,15 +383,20 @@ def main() -> None:
     experiments = build_experiment_configs(
         skip_bert=args.skip_bert,
         skip_ann=args.skip_ann,
+        skip_mpnet=args.skip_mpnet,
+        skip_distilroberta=args.skip_distilroberta,
+        skip_finetuned_bert=args.skip_finetuned_bert,
+        skip_cross_encoder=args.skip_cross_encoder,
     )
 
     print(f"\nRunning {len(experiments)} experiment(s)...\n")
 
     results: dict[str, DetailedEvaluationResult] = {}
-    for exp in experiments:
+    for exp, extra in experiments:
         try:
             result = run_single_experiment(
                 exp=exp,
+                extra=extra,
                 train_texts=dataset.train.texts,
                 train_labels=dataset.train.labels,
                 query_texts=query_texts,

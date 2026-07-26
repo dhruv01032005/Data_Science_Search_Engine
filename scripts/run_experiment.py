@@ -53,7 +53,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset", type=str, default="sh0416/ag_news")
     parser.add_argument(
         "--embedding", type=str,
-        choices=["word2vec", "tfidf_word2vec", "fasttext", "bert"],
+        choices=["word2vec", "tfidf_word2vec", "fasttext", "bert",
+                 "mpnet", "distilroberta", "finetuned_bert"],
         default="word2vec",
     )
     parser.add_argument("--max-train", type=int, default=30000)
@@ -85,6 +86,19 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="sentence-transformers/all-MiniLM-L6-v2",
     )
+    parser.add_argument(
+        "--use-cross-encoder",
+        action="store_true",
+        help="Enable cross-encoder re-ranking on retrieved results.",
+    )
+    parser.add_argument(
+        "--cross-encoder-model",
+        type=str,
+        default="cross-encoder/ms-marco-MiniLM-L-6-v2",
+    )
+    parser.add_argument("--finetuned-bert-epochs", type=int, default=1)
+    parser.add_argument("--finetuned-bert-batch-size", type=int, default=32)
+    parser.add_argument("--finetuned-bert-pairs-per-label", type=int, default=500)
     args = parser.parse_args()
 
     if args.max_train is not None and args.max_train <= 0:
@@ -207,6 +221,11 @@ def main() -> None:
         w2v_epochs=args.w2v_epochs,
         w2v_seed=args.w2v_seed if args.w2v_seed is not None else args.seed,
         bert_model_name=args.bert_model_name,
+        use_cross_encoder=args.use_cross_encoder,
+        cross_encoder_model=args.cross_encoder_model,
+        finetuned_bert_epochs=args.finetuned_bert_epochs,
+        finetuned_bert_batch_size=args.finetuned_bert_batch_size,
+        finetuned_bert_pairs_per_label=args.finetuned_bert_pairs_per_label,
     )
 
     index_mode = "ANN (PyNNDescent)" if args.use_ann else "Exact"

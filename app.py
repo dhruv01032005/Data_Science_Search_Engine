@@ -108,13 +108,35 @@ def _rebuild_indexes(engine: Any) -> None:
 def _restore_runtime_state(engine: Any, payload: dict[str, object]) -> None:
     config_dict = payload.get("config")
     if isinstance(config_dict, dict):
-        config = SearchEngineConfig(**config_dict)
+        known_fields = {f.name for f in SearchEngineConfig.__dataclass_fields__.values()}
+        filtered = {k: v for k, v in config_dict.items() if k in known_fields}
+        config = SearchEngineConfig(**filtered)
         engine.config = config
 
-        if config.embedding_backend.lower() == "bert":
+        backend = config.embedding_backend.lower()
+        sentence_backends = {"bert", "mpnet", "distilroberta"}
+
+        if backend in sentence_backends:
             from search_engine.embeddings import BertSentenceEmbedder
 
-            engine.bert_embedder = BertSentenceEmbedder(config.bert_model_name)
+            model_map = {
+                "bert": config.bert_model_name,
+                "mpnet": "sentence-transformers/all-mpnet-base-v2",
+                "distilroberta": "sentence-transformers/all-distilroberta-v1",
+            }
+            engine.bert_embedder = BertSentenceEmbedder(model_map[backend])
+
+        elif backend == "finetuned_bert":
+            from search_engine.embeddings import FineTunedBertEmbedder
+
+            engine.finetuned_bert_embedder = FineTunedBertEmbedder(
+                base_model_name=config.finetuned_bert_base_model,
+            )
+
+        if config.use_cross_encoder:
+            from search_engine.embeddings import CrossEncoderReranker
+
+            engine.cross_encoder = CrossEncoderReranker(config.cross_encoder_model)
 
     _rebuild_indexes(engine)
 
@@ -457,11 +479,23 @@ def _render_model_metrics(metrics: dict[str, object]) -> None:
     st.dataframe(rows, use_container_width=True, hide_index=True)
 
 
+_BACKEND_DISPLAY_NAMES: dict[str, str] = {
+    "word2vec": "Word2Vec (skip-gram)",
+    "tfidf_word2vec": "TF-IDF Word2Vec",
+    "fasttext": "FastText (sub-word)",
+    "bert": "BERT (all-MiniLM-L6-v2)",
+    "mpnet": "MPNet (all-mpnet-base-v2)",
+    "distilroberta": "DistilRoBERTa (all-distilroberta-v1)",
+    "finetuned_bert": "Fine-tuned BERT (contrastive)",
+}
+
+
 def main() -> None:
-    st.set_page_config(page_title="Semantic Search App", layout="wide")
-    st.title("Semantic Search App")
+    st.set_page_config(page_title="Semantic Search Engine", layout="wide")
+    st.title("Semantic Search Engine")
     st.caption(
         "Select a saved model, type your query, and choose k. "
+        "Toggle cross-encoder re-ranking if available. "
         "Click each retrieved text to open its description."
     )
 
@@ -485,7 +519,13 @@ def main() -> None:
         st.error(f"Failed to load model: {exc}")
         st.stop()
 
-    st.caption(f"Loaded checkpoint: {checkpoint_path.name} (epoch={epoch})")
+    backend = getattr(engine.config, "embedding_backend", "unknown").lower()
+    backend_label = _BACKEND_DISPLAY_NAMES.get(backend, backend)
+    ce_label = " + Cross-Encoder" if getattr(engine, "cross_encoder", None) is not None else ""
+    st.caption(
+        f"Checkpoint: **{checkpoint_path.name}** (epoch {epoch})  ·  "
+        f"Backend: **{backend_label}{ce_label}**"
+    )
 
     try:
         with st.spinner("Loading descriptions from dataset..."):
@@ -495,13 +535,25 @@ def main() -> None:
     st.caption(description_status)
 
     supports_query_expansion = bool(engine.supports_query_expansion())
-    use_query_expansion = st.checkbox(
-        "Use query expansion",
-        value=DEFAULT_USE_QUERY_EXPANSION,
-        disabled=not supports_query_expansion,
-    )
-    if not supports_query_expansion:
-        st.info("Query expansion is only available for Word2Vec checkpoints.")
+    has_cross_encoder = getattr(engine, "cross_encoder", None) is not None
+
+    opt_left, opt_right = st.columns(2)
+    with opt_left:
+        use_query_expansion = st.checkbox(
+            "Use query expansion",
+            value=DEFAULT_USE_QUERY_EXPANSION,
+            disabled=not supports_query_expansion,
+        )
+        if not supports_query_expansion:
+            st.info("Query expansion is only available for Word2Vec / TF-IDF / FastText checkpoints.")
+    with opt_right:
+        use_cross_encoder = st.checkbox(
+            "Use cross-encoder re-ranking",
+            value=has_cross_encoder,
+            disabled=not has_cross_encoder,
+        )
+        if not has_cross_encoder:
+            st.info("Cross-encoder re-ranking requires training with --use-cross-encoder.")
 
     if "last_search_output" not in st.session_state:
         st.session_state.last_search_output = None
@@ -516,6 +568,7 @@ def main() -> None:
                     clean_query,
                     k=int(k_value),
                     use_query_expansion=use_query_expansion,
+                    use_cross_encoder=use_cross_encoder if has_cross_encoder else False,
                 )
 
             retrieved_ids = [entry.item.doc_id for entry in detailed_results]
